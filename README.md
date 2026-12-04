@@ -31,7 +31,3 @@ Options, as environment variables:
 | `CLUST_NO_MODIFY_PATH=1` | Never change PATH or shell profiles |
 
 Running the installer again updates Clust. Once installed, `clust update` does the same.
-
-## Manual download
-
-Each release has, per system, an archive (`.tar.gz`, or `.zip` on Windows) for downloading by hand, plus the bare binary and its `.sig` that the installers and `clust update` use. Extract the archive and run `./clust login`.
