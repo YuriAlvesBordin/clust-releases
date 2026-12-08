@@ -23,16 +23,13 @@ runs:
         KEY: ${{ inputs.key }}
         REF: ${{ inputs.ref }}
       run: |
-        eval "$(ssh-agent -s)" > /dev/null
-        printf '%s\n' "$KEY" | ssh-add -q -
         kh="$HOME/.source_known_hosts"
+        eval "$(ssh-agent -s)" > /dev/null
+        trap 'ssh-agent -k >/dev/null 2>&1 || true; rm -f "$kh"' EXIT
+        printf '%s\n' "$KEY" | ssh-add -q -
         echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$kh"
         export GIT_SSH_COMMAND="ssh -o UserKnownHostsFile=$kh -o StrictHostKeyChecking=yes"
         git init -q src
-        ok=true
-        git -C src fetch -q --depth 1 git@github.com:YuriAlvesBordin/clust.git "$REF" || ok=false
-        ssh-agent -k > /dev/null
-        rm -f "$kh"
-        $ok
+        git -C src fetch -q --depth 1 --no-tags git@github.com:YuriAlvesBordin/clust.git "$REF"
         git -C src -c advice.detachedHead=false checkout -q FETCH_HEAD
         echo "sha=$(git -C src rev-parse HEAD)" >> "$GITHUB_OUTPUT"

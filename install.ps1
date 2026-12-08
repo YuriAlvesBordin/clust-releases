@@ -16,6 +16,7 @@
     $ProgressPreference = 'SilentlyContinue'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     Add-Type -AssemblyName System.Numerics
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
 
     $Repo = 'YuriAlvesBordin/clust-releases'
     # Public half of the release signing key: the same 32 bytes as UPDATE_PUBLIC_KEY in clust.
@@ -78,12 +79,16 @@
         if ($null -eq $A -or $null -eq $R) { return $false }
         $S = LeInt ([byte[]]$sig[32..63])
         if ($S -ge $L) { return $false }
-        # streamed, so the binary is never copied into a PowerShell array
         $sha = [System.Security.Cryptography.SHA512]::Create()
-        [void]$sha.TransformBlock($sig, 0, 32, $null, 0)
-        [void]$sha.TransformBlock($pub, 0, 32, $null, 0)
-        [void]$sha.TransformFinalBlock($msg, 0, $msg.Length)
-        $h = (LeInt $sha.Hash) % $L
+        try {
+            [void]$sha.TransformBlock($sig, 0, 32, $null, 0)
+            [void]$sha.TransformBlock($pub, 0, 32, $null, 0)
+            [void]$sha.TransformBlock($msg, 0, $msg.Length, $null, 0)
+            [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
+            $h = (LeInt $sha.Hash) % $L
+        } finally {
+            $sha.Dispose()
+        }
         Same (Mul $S $EdBase) (Add $R (Mul $h $A))
     }
 
@@ -96,17 +101,21 @@
     # ---------------------------------------------------------------- install
     if (-not [Environment]::Is64BitOperatingSystem) { throw 'clust needs 64-bit Windows.' }
     if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { Say 'Windows on ARM: installing the x64 build (it runs under emulation)' }
-    $file = 'clust-x86_64-pc-windows-msvc.exe'
+    $targetTriple = 'clust-x86_64-pc-windows-msvc'
+    $archive = "$targetTriple.zip"
+    $sigFile = "$targetTriple.exe.sig"
     $base = if ($env:CLUST_VERSION) { "https://github.com/$Repo/releases/download/$($env:CLUST_VERSION)" } else { "https://github.com/$Repo/releases/latest/download" }
     $dir = if ($env:CLUST_INSTALL_DIR) { $env:CLUST_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\clust' }
 
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("clust-install-" + [Guid]::NewGuid())
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {
+        $zip = Join-Path $tmp $archive
         $exe = Join-Path $tmp 'clust.exe'
-        Say "downloading $file $(if ($env:CLUST_VERSION) { $env:CLUST_VERSION } else { '(latest)' })"
-        Invoke-WebRequest -UseBasicParsing -Uri "$base/$file" -OutFile $exe
-        $sigText = (Invoke-WebRequest -UseBasicParsing -Uri "$base/$file.sig").Content
+        Say "downloading $archive $(if ($env:CLUST_VERSION) { $env:CLUST_VERSION } else { '(latest)' })"
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/$archive" -OutFile $zip
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
+        $sigText = (Invoke-WebRequest -UseBasicParsing -Uri "$base/$sigFile").Content
         if ($sigText -is [byte[]]) { $sigText = [Text.Encoding]::ASCII.GetString($sigText) }
 
         Say 'checking the signature'

@@ -13,14 +13,26 @@ runs:
       env:
         NAME: ${{ inputs.name }}
       run: |
-        if [ ! -d logs ]; then echo "no logs were written"; exit 0; fi
+        shopt -s nullglob
+        files=(logs/*.log)
+        if [ "${#files[@]}" -eq 0 ]; then echo "no logs were written"; exit 0; fi
         o=openssl
         if [ "$RUNNER_OS" = macOS ]; then
-          # /usr/bin/openssl on macOS is LibreSSL; use OpenSSL 3 for cms
-          o="$(brew --prefix openssl@3 2>/dev/null)/bin/openssl"
-          if [ ! -x "$o" ]; then brew install -q openssl@3 > /dev/null; o="$(brew --prefix openssl@3)/bin/openssl"; fi
+          # /usr/bin/openssl on macOS is LibreSSL; check Homebrew paths directly before invoking brew
+          o=""
+          for p in \
+            /opt/homebrew/opt/openssl/bin/openssl \
+            /opt/homebrew/opt/openssl@3/bin/openssl \
+            /usr/local/opt/openssl/bin/openssl \
+            /usr/local/opt/openssl@3/bin/openssl; do
+            if [ -x "$p" ]; then o="$p"; break; fi
+          done
+          if [ -z "$o" ]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install -q openssl@3 > /dev/null
+            o="$(brew --prefix openssl@3)/bin/openssl"
+          fi
         fi
-        for f in logs/*.log; do printf '===== %s\n' "$f"; cat "$f"; done > logs.txt
+        for f in "${files[@]}"; do printf '===== %s\n' "$f"; cat "$f"; done > logs.txt
         rm -rf logs
         "$o" cms -encrypt -binary -aes256 -outform DER -in logs.txt -out "logs-$NAME.cms" .github/log-cert.pem
         rm -f logs.txt

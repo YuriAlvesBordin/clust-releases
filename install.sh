@@ -71,20 +71,28 @@ target() {
 # Returns 0 if the signature is good, 1 if it is bad, 2 if this machine cannot check it.
 verify() {
     # $1 binary, $2 signature file (url-safe base64, no padding)
-    command -v openssl >/dev/null 2>&1 || return 2
-    # ed25519 needs OpenSSL 3; macOS ships LibreSSL, which cannot do it
-    case "$(openssl version 2>/dev/null)" in
-        "OpenSSL 3"* | "OpenSSL 4"*) ;;
-        *) return 2 ;;
-    esac
+    ossl=""
+    for c in openssl \
+        /opt/homebrew/opt/openssl/bin/openssl \
+        /opt/homebrew/opt/openssl@3/bin/openssl \
+        /usr/local/opt/openssl/bin/openssl \
+        /usr/local/opt/openssl@3/bin/openssl; do
+        if [ -x "$c" ] || command -v "$c" >/dev/null 2>&1; then
+            case "$("$c" version 2>/dev/null || true)" in
+                "OpenSSL 3"* | "OpenSSL 4"*) ossl="$c"; break ;;
+            esac
+        fi
+    done
+    [ -n "$ossl" ] || return 2
+
     printf '%s\n' "$PUBKEY_PEM" >"$tmp/key.pem"
     sig=$(tr -d ' \r\n' <"$2" | tr '_-' '/+')
     case $((${#sig} % 4)) in
         2) sig="$sig==" ;;
         3) sig="$sig=" ;;
     esac
-    printf '%s' "$sig" | openssl base64 -d -A >"$tmp/sig.bin" 2>/dev/null || return 1
-    if openssl pkeyutl -verify -pubin -inkey "$tmp/key.pem" -rawin -in "$1" -sigfile "$tmp/sig.bin" >/dev/null 2>&1; then
+    printf '%s' "$sig" | "$ossl" base64 -d -A >"$tmp/sig.bin" 2>/dev/null || return 1
+    if "$ossl" pkeyutl -verify -pubin -inkey "$tmp/key.pem" -rawin -in "$1" -sigfile "$tmp/sig.bin" >/dev/null 2>&1; then
         return 0
     fi
     return 1
@@ -127,8 +135,14 @@ main() {
     tmp=$(mktemp -d 2>/dev/null || mktemp -d -t clust)
     trap 'rm -rf "$tmp"' EXIT INT TERM
 
-    say "downloading $file ${CLUST_VERSION:-(latest)}"
-    download "$base/$file" "$tmp/clust" || fail "download failed: $base/$file"
+    if command -v tar >/dev/null 2>&1; then
+        say "downloading $file.tar.gz ${CLUST_VERSION:-(latest)}"
+        download "$base/$file.tar.gz" "$tmp/clust.tar.gz" || fail "download failed: $base/$file.tar.gz"
+        tar -xzf "$tmp/clust.tar.gz" -C "$tmp" || fail "failed to extract $file.tar.gz"
+    else
+        say "downloading $file ${CLUST_VERSION:-(latest)}"
+        download "$base/$file" "$tmp/clust" || fail "download failed: $base/$file"
+    fi
     download "$base/$file.sig" "$tmp/clust.sig" || fail "download failed: $base/$file.sig"
 
     set +e
