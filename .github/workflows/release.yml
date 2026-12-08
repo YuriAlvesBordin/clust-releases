@@ -132,18 +132,14 @@ jobs:
           echo "building v$version"
           record_attempt
 
-  # On every platform clust ships for; Linux also runs fmt and clippy in the same workspace build.
-  test:
+  lint:
     needs: decide
     if: needs.decide.outputs.build == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -152,26 +148,59 @@ jobs:
         with:
           key: ${{ secrets.SOURCE_DEPLOY_KEY }}
           ref: ${{ needs.decide.outputs.sha }}
-      - name: Toolchain & lint (Linux)
+      - name: Install lld
+        run: command -v ld.lld >/dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends lld > /dev/null; }
+      - name: Format & Clippy
         working-directory: src
         run: |
-          rustup set profile minimal
-          rustup toolchain install --profile minimal --no-self-update
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            rustup component add rustfmt clippy
-            bash ../.github/quiet.sh fmt cargo fmt --all --check
-            bash ../.github/quiet.sh clippy cargo clippy --workspace --all-targets -- -D warnings
-          fi
-      - name: Install ffmpeg (transcription tests)
+          rustup toolchain install --no-self-update
+          bash ../.github/quiet.sh fmt cargo fmt --all --check
+          bash ../.github/quiet.sh clippy cargo clippy --locked --workspace --all-targets -- -D warnings
+      - if: failure()
+        uses: ./.github/actions/seal-logs
+        with:
+          name: lint
+
+  # On every platform clust ships for: Windows-only paths (pasting through the console,
+  # replacing the running executable) are only exercised on Windows.
+  test:
+    needs: decide
+    if: needs.decide.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            rustflags: -C link-arg=-fuse-ld=lld
+          - os: windows-latest
+            rustflags: ''
+          - os: macos-latest
+            rustflags: ''
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/source
+        with:
+          key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          ref: ${{ needs.decide.outputs.sha }}
+      - name: Install system deps
         run: |
           case "$RUNNER_OS" in
-            Linux) sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg > /dev/null ;;
+            Linux) sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg lld > /dev/null ;;
             macOS) HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install -q ffmpeg > /dev/null ;;
             Windows) choco install ffmpeg -y --no-progress > /dev/null ;;
           esac
       - name: Test
         working-directory: src
-        run: bash ../.github/quiet.sh test cargo test --workspace
+        run: |
+          rustup toolchain install --no-self-update
+          bash ../.github/quiet.sh test cargo test --locked --workspace
       - if: failure()
         uses: ./.github/actions/seal-logs
         with:
@@ -206,8 +235,7 @@ jobs:
         env:
           VERSION: ${{ needs.decide.outputs.version }}
         run: |
-          rustup set profile minimal
-          rustup toolchain install --profile minimal --no-self-update
+          rustup toolchain install --no-self-update
           rustup target add ${{ matrix.target }}
           perl -0pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/m' Cargo.toml
           grep -m1 '^version' Cargo.toml
@@ -222,8 +250,7 @@ jobs:
         env:
           VERSION: ${{ needs.decide.outputs.version }}
         run: |
-          rustup set profile minimal
-          rustup toolchain install --profile minimal --no-self-update
+          rustup toolchain install --no-self-update
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           perl -0pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/m' Cargo.toml
           grep -m1 '^version' Cargo.toml
@@ -254,7 +281,7 @@ jobs:
   # The only job that sees the signing seed: no source clone, no Cargo crates, key kept strictly in
   # /dev/shm (in-memory tmpfs) and verified against UPDATE_PUBLIC_KEY before uploading.
   sign:
-    needs: [decide, test, build]
+    needs: [decide, lint, test, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
