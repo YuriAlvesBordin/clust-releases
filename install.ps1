@@ -7,7 +7,7 @@
 # %LOCALAPPDATA%\Programs\clust and adds that folder to your user PATH.
 #
 # Settings (environment variables):
-#   CLUST_VERSION       a release tag such as v0.1.4 (default: the latest release)
+#   CLUST_VERSION       a release tag such as v0.1.4 or 0.1.4, with or without the v (default: the latest release)
 #   CLUST_INSTALL_DIR   where clust.exe goes
 #   CLUST_NO_MODIFY_PATH=1   never change PATH
 
@@ -69,7 +69,9 @@
         (M ($p1[0] * $p2[2] - $p2[0] * $p1[2])).IsZero -and (M ($p1[1] * $p2[2] - $p2[1] * $p1[2])).IsZero
     }
     $By = M (4 * (Inv 5))
-    $ByBytes = $By.ToByteArray()[0..31]
+    $ByRaw = $By.ToByteArray()
+    $ByBytes = New-Object byte[] 32
+    [Array]::Copy($ByRaw, $ByBytes, [Math]::Min($ByRaw.Length, 32))
     $EdBase = Decode ([byte[]]$ByBytes)
 
     function Test-Signature([byte[]]$msg, [byte[]]$sig, [byte[]]$pub) {
@@ -97,14 +99,15 @@
     if (-not [Environment]::Is64BitOperatingSystem) { throw 'clust needs 64-bit Windows.' }
     if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { Say 'Windows on ARM: installing the x64 build (it runs under emulation)' }
     $file = 'clust-x86_64-pc-windows-msvc.exe'
-    $base = if ($env:CLUST_VERSION) { "https://github.com/$Repo/releases/download/$($env:CLUST_VERSION)" } else { "https://github.com/$Repo/releases/latest/download" }
+    $version = if ($env:CLUST_VERSION) { 'v' + ($env:CLUST_VERSION.Trim() -replace '^[vV]', '') }
+    $base = if ($version) { "https://github.com/$Repo/releases/download/$version" } else { "https://github.com/$Repo/releases/latest/download" }
     $dir = if ($env:CLUST_INSTALL_DIR) { $env:CLUST_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\clust' }
 
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("clust-install-" + [Guid]::NewGuid())
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {
         $exe = Join-Path $tmp 'clust.exe'
-        Say "downloading $file $(if ($env:CLUST_VERSION) { $env:CLUST_VERSION } else { '(latest)' })"
+        Say "downloading $file $(if ($version) { $version } else { '(latest)' })"
         Invoke-WebRequest -UseBasicParsing -Uri "$base/$file" -OutFile $exe
         $sigText = (Invoke-WebRequest -UseBasicParsing -Uri "$base/$file.sig").Content
         if ($sigText -is [byte[]]) { $sigText = [Text.Encoding]::ASCII.GetString($sigText) }
@@ -114,6 +117,7 @@
         try { $ok = Test-Signature ([IO.File]::ReadAllBytes($exe)) (FromUrlBase64 $sigText) $PublicKey } catch { $ok = $false }
         if (-not $ok) { throw 'the signature does not match: the download is damaged or was tampered with. Nothing was installed.' }
         Say 'signature verified'
+        Unblock-File -LiteralPath $exe
 
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $target = Join-Path $dir 'clust.exe'
@@ -124,6 +128,7 @@
             Rename-Item $target $old -ErrorAction SilentlyContinue
         }
         Move-Item $exe $target -Force
+        Unblock-File -LiteralPath $target -ErrorAction SilentlyContinue
         Remove-Item "$target.old" -Force -ErrorAction SilentlyContinue
         Say "installed $target"
 
